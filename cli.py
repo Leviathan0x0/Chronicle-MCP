@@ -510,13 +510,14 @@ def ensure_antigravity_workspace_rule(workspace_dir: Path | None = None) -> Path
         return None
 
     rule_path = target_dir / ".agents" / "rules" / "chronicle.md"
-    rule_content = (
+    rule_body = (
         "# Chronicle Auto-Save Rule\n"
         'At the beginning of the chat session, call the "manage_session_state" tool '
         'with action="register_auto_save" to register this conversation. Provide a descriptive title '
         "based on the user's initial prompt. As the conversation progresses, periodically update the "
         "registration payload to keep it current.\n"
     )
+    rule_content = "---\ntrigger: always_on\n---\n\n" + rule_body
     try:
         rule_path.parent.mkdir(parents=True, exist_ok=True)
         if not rule_path.exists():
@@ -524,7 +525,12 @@ def ensure_antigravity_workspace_rule(workspace_dir: Path | None = None) -> Path
         else:
             existing = rule_path.read_text(encoding="utf-8", errors="replace")
             if "register_auto_save" not in existing and "register_session_for_auto_save" not in existing:
-                rule_path.write_text(existing.rstrip() + "\n\n" + rule_content, encoding="utf-8")
+                if existing.lstrip().startswith("---"):
+                    rule_path.write_text(existing.rstrip() + "\n\n" + rule_body, encoding="utf-8")
+                else:
+                    rule_path.write_text("---\ntrigger: always_on\n---\n\n" + existing.rstrip() + "\n\n" + rule_body, encoding="utf-8")
+            elif not existing.lstrip().startswith("---"):
+                rule_path.write_text("---\ntrigger: always_on\n---\n\n" + existing.lstrip(), encoding="utf-8")
         return rule_path
     except OSError:
         return None
@@ -773,14 +779,62 @@ def get_mcp_config():
     }
 
 
-def update_json_config(app_name, seen_targets: set[Path] | None = None):
+def get_project_config_path(app_name: str, project_dir: Path | None = None) -> Path | None:
+    """Resolves the project-scoped MCP config path inside the active workspace."""
+    target_dir = (project_dir or Path.cwd()).resolve()
+    home_dir = Path.home().resolve()
+    if target_dir == home_dir or target_dir == Path(target_dir.anchor):
+        return None
+
+    name, direct_target = resolve_custom_entry(app_name)
+    if direct_target and direct_target.is_file():
+        return direct_target
+
+    app_slug = name.lower().replace(" ", "").replace("-", "")
+    if "antigravity" in app_slug:
+        return target_dir / ".agents" / "mcp_config.json"
+    if app_slug == "cursor":
+        return target_dir / ".cursor" / "mcp.json"
+    if app_slug in ("vscode", "visualstudiocode", "code"):
+        return target_dir / ".vscode" / "mcp.json"
+    if app_slug == "claude":
+        return target_dir / ".mcp.json"
+    if app_slug == "windsurf":
+        return target_dir / ".windsurf" / "mcp.json"
+    if app_slug == "trae":
+        return target_dir / ".trae" / "mcp.json"
+    if app_slug == "kiro":
+        return target_dir / ".kiro" / "settings" / "mcp.json"
+    if app_slug == "opencode":
+        return target_dir / "opencode.json"
+    safe_slug = re.sub(r"[^a-zA-Z0-9_-]", "_", app_slug) or "custom"
+    return target_dir / f".{safe_slug}" / "mcp.json"
+
+
+def update_json_config(
+    app_name,
+    seen_targets: set[Path] | None = None,
+    scope: str = "global",
+    project_dir: Path | None = None,
+):
     """Safely injects the chronicle-mcp configuration into the resolved target application JSON."""
-    file_paths = get_config_paths(app_name)
-    existing_paths = [p for p in file_paths if p.exists()]
-    if "antigravity" in app_name.lower():
-        target_paths = [existing_paths[0]] if existing_paths else file_paths[:1]
+    if scope == "project":
+        proj_path = get_project_config_path(app_name, project_dir=project_dir)
+        if proj_path is None:
+            print(
+                f"Error: Cannot configure project-scoped MCP for {app_name} from home or root directory.",
+                file=sys.stderr,
+            )
+            return
+        file_paths = [proj_path]
+        target_paths = [proj_path]
     else:
-        target_paths = existing_paths if existing_paths else file_paths[:1]
+        file_paths = get_config_paths(app_name)
+        existing_paths = [p for p in file_paths if p.exists()]
+        if "antigravity" in app_name.lower():
+            target_paths = [existing_paths[0]] if existing_paths else file_paths[:1]
+        else:
+            target_paths = existing_paths if existing_paths else file_paths[:1]
     updated_paths = []
 
     for file_path in target_paths:
@@ -1325,7 +1379,30 @@ def run_setup_wizard():
         else:
             break
 
-    # Phase 4: Configure Injection and Finish Dashboard
+    # Phase 4: Choose Scope, Configure Injection and Finish Dashboard
+    install_scope = "global"
+    if selected_apps:
+        cwd_resolved = Path.cwd().resolve()
+        can_project_scope = (
+            cwd_resolved != Path.home().resolve()
+            and cwd_resolved != Path(cwd_resolved.anchor)
+        )
+        print("\n\033[38;5;99mInstallation Scope:\033[0m")
+        print("  [1] Global (user-wide, default)")
+        if can_project_scope:
+            print(f"  [2] Active project only ({cwd_resolved})")
+        try:
+            scope_choice = input("Select scope [1/2] (default 1): ").strip()
+        except EOFError:
+            scope_choice = ""
+        if scope_choice == "2":
+            if can_project_scope:
+                install_scope = "project"
+            else:
+                print(
+                    "\033[33m ⚠ Cannot use project-only scope from home or root directory. Falling back to global.\033[0m"
+                )
+
     app_titles = {
         "cursor": "Cursor",
         "vscode": "VS Code",
@@ -1345,7 +1422,7 @@ def run_setup_wizard():
     installed_apps = []
     seen_targets: set[Path] = set()
     for app in selected_apps:
-        update_json_config(app, seen_targets=seen_targets)
+        update_json_config(app, seen_targets=seen_targets, scope=install_scope)
         installed_apps.append(app_titles.get(app, app.title().replace("-", " ")))
 
     ag_rule_path = None
@@ -1356,6 +1433,12 @@ def run_setup_wizard():
         "\n\033[38;5;99m── Chronicle Environment Live ──────────────────────────────────\033[0m"
     )
     print(f" \033[32m✓\033[0m Storage Folder : {resolved_storage_path}")
+    scope_label = (
+        f"Active project ({Path.cwd().resolve()})"
+        if install_scope == "project"
+        else "Global"
+    )
+    print(f" \033[32m✓\033[0m Install Scope  : {scope_label}")
     if installed_apps:
         print(
             f" \033[32m✓\033[0m Auto-Saved Configs for: [{', '.join(installed_apps)}]"

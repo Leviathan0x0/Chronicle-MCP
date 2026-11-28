@@ -837,9 +837,15 @@ class ChatConnector:
                 dir_name = os.path.dirname(rule_path)
                 if dir_name:
                     os.makedirs(dir_name, exist_ok=True)
+                is_ag_modular_rule = rule_file == ".agents/rules/chronicle.md"
+                target_content = (
+                    "---\ntrigger: always_on\n---\n\n" + rule_content.strip() + "\n"
+                    if is_ag_modular_rule
+                    else rule_content.strip() + "\n"
+                )
                 if not os.path.exists(rule_path):
                     with open(rule_path, "w", encoding="utf-8") as f:
-                        f.write(rule_content.strip() + "\n")
+                        f.write(target_content)
                 else:
                     with open(rule_path, "r", encoding="utf-8", errors="replace") as f:
                         content = f.read()

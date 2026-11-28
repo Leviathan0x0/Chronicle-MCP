@@ -139,7 +139,7 @@ The wizard guides you through the following phases:
 >    - If you select Antigravity, checking it will automatically expand sub-choices (Antigravity IDE, Antigravity App, Antigravity CLI) right underneath! All Antigravity surfaces share `~/.gemini/config/mcp_config.json` (with automatic fallback to `~/.gemini/antigravity/mcp_config.json` for legacy IDE-only installs) and create `.agents/rules/chronicle.md` in the current project workspace.
 >    - Scroll down to **Other (Enter custom entry)** and type any system-specific folder name to add emerging editors.
 >    - **Real-time Path Validation**: If the custom configuration path parent doesn't exist, a warning alerts you at the bottom: `⚠ App/IDE "<name>" was not found on your system.`. Erase it with `Backspace` or type a valid path to proceed.
-> 5. **Complete and Launch**: Press `Enter` to write the JSON configuration file for all selected apps. The Live Environment Dashboard will display a complete summary of your workspace configs.
+> 5. **Choose Scope & Launch**: Choose between **Global** (user-wide, default) or **Active project only** (`<cwd>`, e.g. `.agents/mcp_config.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.mcp.json`), then press `Enter` to write the JSON configuration file. The Live Environment Dashboard will display a complete summary of your workspace configs.
 
 <details>
 <summary><b>Click to expand step-by-step Setup Walkthrough</b></summary>

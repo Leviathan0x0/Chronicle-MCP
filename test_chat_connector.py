@@ -1257,6 +1257,7 @@ class ChatConnectorTests(unittest.TestCase):
         self.assertIsNotNone(rule_path)
         self.assertEqual(rule_path, workspace.resolve() / ".agents" / "rules" / "chronicle.md")
         content = rule_path.read_text(encoding="utf-8")
+        self.assertTrue(content.startswith("---\ntrigger: always_on\n---\n"))
         self.assertIn("register_auto_save", content)
 
         # Calling again should not duplicate the rule
@@ -1269,6 +1270,41 @@ class ChatConnectorTests(unittest.TestCase):
             core_src = f.read()
         self.assertIn('"AGENTS.md"', core_src)
         self.assertIn('".agents/rules/chronicle.md"', core_src)
+
+    def test_project_scope_installation_no_global_touch(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        fake_home = Path(self.tmp) / "scope_home"
+        project_dir = Path(self.tmp) / "scope_project"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        project_dir.mkdir(parents=True, exist_ok=True)
+
+        # Inputs: skip split, default storage, select Antigravity (8), sub-option App (2), scope = project (2)
+        inputs = "\n\n8\n2\n2\n"
+        env = dict(os.environ)
+        env["HOME"] = str(fake_home)
+
+        cli_script = os.path.abspath("cli.py")
+        process = subprocess.Popen(
+            [sys.executable, cli_script, "setup"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=str(project_dir),
+            env=env,
+        )
+        stdout, stderr = process.communicate(input=inputs, timeout=5)
+
+        self.assertEqual(process.returncode, 0, msg=stderr)
+        self.assertIn("Active project", stdout)
+        # Project-scoped MCP config & rule created inside project_dir
+        self.assertTrue((project_dir / ".agents" / "mcp_config.json").is_file())
+        self.assertTrue((project_dir / ".agents" / "rules" / "chronicle.md").is_file())
+        # Global Antigravity config must NOT be created
+        self.assertFalse((fake_home / ".gemini" / "config" / "mcp_config.json").exists())
 
 
 if __name__ == "__main__":
