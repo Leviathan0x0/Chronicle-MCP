@@ -510,12 +510,14 @@ def ensure_antigravity_workspace_rule(workspace_dir: Path | None = None) -> Path
         return None
 
     rule_path = target_dir / ".agents" / "rules" / "chronicle.md"
+    project_name = target_dir.name or "antigravity"
     rule_body = (
-        "# Chronicle Auto-Save Rule\n"
-        'At the beginning of the chat session, call the "manage_session_state" tool '
-        'with action="register_auto_save" to register this conversation. Provide a descriptive title '
-        "based on the user's initial prompt. As the conversation progresses, periodically update the "
-        "registration payload to keep it current.\n"
+        "# Chronicle Continuity Rule\n\n"
+        f'At the beginning of a chat session, call `get_handoff_status(client="{project_name}")` '
+        'to check for active handoffs, and run `sync_workspace_data` with '
+        '`source_type="agent_transcripts"`, `client="antigravity"`, and `limit=10` to index recent native transcripts.\n'
+        'Use `search_history(client="antigravity", ...)` when prior context is needed, and call '
+        f'`save_handoff_receipt(client="{project_name}", ...)` at major milestones.\n'
     )
     rule_content = "---\ntrigger: always_on\n---\n\n" + rule_body
     try:
@@ -524,7 +526,12 @@ def ensure_antigravity_workspace_rule(workspace_dir: Path | None = None) -> Path
             rule_path.write_text(rule_content, encoding="utf-8")
         else:
             existing = rule_path.read_text(encoding="utf-8", errors="replace")
-            if "register_auto_save" not in existing and "register_session_for_auto_save" not in existing:
+            has_rule = (
+                "sync_workspace_data" in existing
+                or "register_auto_save" in existing
+                or "register_session_for_auto_save" in existing
+            )
+            if not has_rule:
                 if existing.lstrip().startswith("---"):
                     rule_path.write_text(existing.rstrip() + "\n\n" + rule_body, encoding="utf-8")
                 else:

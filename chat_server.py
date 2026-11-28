@@ -301,6 +301,15 @@ def sync_workspace_data(
             )
         ),
     ] = "default",
+    target_client: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional destination archive namespace for 'agent_transcripts' (e.g. project name) when it "
+                "differs from the source editor in 'client'. Defaults to 'client'."
+            )
+        ),
+    ] = None,
 ) -> dict | str:
     return _checked(cc.sync_workspace_data(
         source_type=source_type,
@@ -309,6 +318,7 @@ def sync_workspace_data(
         source_dir=source_dir,
         limit=limit,
         client=client,
+        target_client=target_client,
     ))
 
 

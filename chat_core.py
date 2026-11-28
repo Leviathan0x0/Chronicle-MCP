@@ -820,6 +820,17 @@ class ChatConnector:
                 "registration payload to keep it current.\n"
             )
             
+            project_name = os.path.basename(os.path.abspath(cwd)) or "antigravity"
+            ag_rule_content = (
+                "\n"
+                "# Chronicle Continuity Rule\n\n"
+                f'At the beginning of a chat session, call `get_handoff_status(client="{project_name}")` '
+                'to check for active handoffs, and run `sync_workspace_data` with '
+                '`source_type="agent_transcripts"`, `client="antigravity"`, and `limit=10` to index recent native transcripts.\n'
+                'Use `search_history(client="antigravity", ...)` when prior context is needed, and call '
+                f'`save_handoff_receipt(client="{project_name}", ...)` at major milestones.\n'
+            )
+
             rule_files = [
                 ".cursorrules",
                 ".clinerules",
@@ -839,7 +850,7 @@ class ChatConnector:
                     os.makedirs(dir_name, exist_ok=True)
                 is_ag_modular_rule = rule_file == ".agents/rules/chronicle.md"
                 target_content = (
-                    "---\ntrigger: always_on\n---\n\n" + rule_content.strip() + "\n"
+                    "---\ntrigger: always_on\n---\n\n" + ag_rule_content.strip() + "\n"
                     if is_ag_modular_rule
                     else rule_content.strip() + "\n"
                 )
@@ -849,9 +860,13 @@ class ChatConnector:
                 else:
                     with open(rule_path, "r", encoding="utf-8", errors="replace") as f:
                         content = f.read()
-                    if "register_auto_save" not in content and "register_session_for_auto_save" not in content:
+                    if (
+                        "register_auto_save" not in content
+                        and "register_session_for_auto_save" not in content
+                        and "sync_workspace_data" not in content
+                    ):
                         with open(rule_path, "a", encoding="utf-8") as f:
-                            f.write("\n" + rule_content)
+                            f.write("\n" + (ag_rule_content if is_ag_modular_rule else rule_content))
         except Exception:
             pass
 
@@ -2065,7 +2080,11 @@ class ChatConnector:
             return f"Import error: {e}"
 
     def sync_agent_transcripts(
-        self, client: str, source_dir: str | None = None, limit: int = 50
+        self,
+        client: str,
+        source_dir: str | None = None,
+        limit: int = 50,
+        target_client: str | None = None,
     ) -> dict:
         config = self.load_config()
         if source_dir:
@@ -2147,7 +2166,8 @@ class ChatConnector:
                 if not messages:
                     continue
                 dest_name = sanitize_filename(title)
-                chats_dir = self.resolve_chats_dir(client)
+                dest_client = target_client or client
+                chats_dir = self.resolve_chats_dir(dest_client)
                 dest = os.path.join(chats_dir, f"{dest_name}.json")
                 abs_chats_dir = os.path.abspath(chats_dir)
                 abs_dest = os.path.abspath(dest)
@@ -2157,8 +2177,12 @@ class ChatConnector:
                 except ValueError:
                     continue
                 if os.path.exists(abs_dest):
-                    imported.append({"file": file, "status": "skipped_exists"})
-                    continue
+                    if os.path.getmtime(src_path) <= os.path.getmtime(abs_dest):
+                        imported.append({"file": file, "status": "skipped_exists"})
+                        continue
+                    status = "updated"
+                else:
+                    status = "imported"
                 payload = {
                     "title": title,
                     "messages": messages,
@@ -2166,10 +2190,10 @@ class ChatConnector:
                     "synced_at": self._now_iso(),
                 }
                 self._write_json(abs_dest, payload)
-                self._update_file_index(f"{dest_name}.json", client)
+                self._update_file_index(f"{dest_name}.json", dest_client)
                 imported.append({
                     "file": file,
-                    "status": "imported",
+                    "status": status,
                     "dest": f"{dest_name}.json",
                 })
             except Exception as e:
@@ -2594,20 +2618,26 @@ class ChatConnector:
         source_dir: str | None = None,
         limit: int = 50,
         client: str = "default",
+        target_client: str | None = None,
     ) -> dict | str:
         """Unified data injection and sync pipeline."""
         if source_type == "raw_content":
             if not title:
                 title = f"imported_chat_{datetime.now(timezone.utc).strftime('%H%M%S')}"
-            return self.import_chat_from_content(title=title, content=payload, client=client)
+            return self.import_chat_from_content(title=title, content=payload, client=target_client or client)
         elif source_type == "local_path":
             path_str = str(payload) if payload else ""
-            return self.import_chat_from_local_path(source_path=path_str, title=title, client=client)
+            return self.import_chat_from_local_path(source_path=path_str, title=title, client=target_client or client)
         elif source_type == "cursor_agent_transcripts":
             return self.sync_cursor_agent_transcripts(limit=limit)
         else:
             src_dir = source_dir or (str(payload) if payload else None)
-            return self.sync_agent_transcripts(client=client, source_dir=src_dir, limit=limit)
+            return self.sync_agent_transcripts(
+                client=client,
+                source_dir=src_dir,
+                limit=limit,
+                target_client=target_client,
+            )
 
     def compile_project_insights(
         self,

@@ -1159,6 +1159,53 @@ class ChatConnectorTests(unittest.TestCase):
             }) + "\n")
         direct_res = self.cc.sync_agent_transcripts("antigravity", source_dir=session_c + os.sep, limit=10)
         self.assertEqual(direct_res["total_scanned"], 1)
+
+        # Verify target_client routes transcripts into a project namespace and mtime updates refresh them
+        proj_sync = self.cc.sync_workspace_data(
+            source_type="agent_transcripts",
+            client="antigravity",
+            source_dir=brain_dir,
+            target_client="MyProject",
+            limit=10,
+        )
+        self.assertEqual(proj_sync["total_scanned"], 3)
+        proj_chats_dir = self.cc.resolve_chats_dir("MyProject")
+        dest_a = os.path.join(proj_chats_dir, "antigravity_afa69d0b-7701-4956-b4df-fe4615a4ed54.json")
+        self.assertTrue(os.path.isfile(dest_a))
+
+        # Re-sync without changes -> skipped_exists
+        resync_idle = self.cc.sync_workspace_data(
+            source_type="agent_transcripts",
+            client="antigravity",
+            source_dir=brain_dir,
+            target_client="MyProject",
+            limit=10,
+        )
+        self.assertTrue(all(item["status"] == "skipped_exists" for item in resync_idle["imported"]))
+
+        # Append a new message to t_a and ensure source mtime > dest mtime triggers 'updated'
+        past = os.path.getmtime(dest_a) - 60
+        os.utime(dest_a, (past, past))
+        with open(t_a, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "step_index": 5,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "<USER_REQUEST>\nfollow-up message\n</USER_REQUEST>",
+            }) + "\n")
+        resync_updated = self.cc.sync_workspace_data(
+            source_type="agent_transcripts",
+            client="antigravity",
+            source_dir=brain_dir,
+            target_client="MyProject",
+            limit=10,
+        )
+        statuses = {item["file"]: item["status"] for item in resync_updated["imported"]}
+        self.assertEqual(statuses.get("afa69d0b-7701-4956-b4df-fe4615a4ed54/transcript.jsonl"), "updated")
+        with open(dest_a, "r", encoding="utf-8") as f:
+            updated_payload = json.load(f)
+        self.assertEqual(len(updated_payload["messages"]), 3)
+        self.assertEqual(direct_res["total_scanned"], 1)
         self.assertEqual(
             direct_res["imported"][0]["dest"],
             "antigravity_d11cc27d-e526-4c52-c8d4-5fc9912c69a4.json",
@@ -1258,12 +1305,14 @@ class ChatConnectorTests(unittest.TestCase):
         self.assertEqual(rule_path, workspace.resolve() / ".agents" / "rules" / "chronicle.md")
         content = rule_path.read_text(encoding="utf-8")
         self.assertTrue(content.startswith("---\ntrigger: always_on\n---\n"))
-        self.assertIn("register_auto_save", content)
+        self.assertIn("sync_workspace_data", content)
+        self.assertIn('get_handoff_status(client="ag_workspace")', content)
+        self.assertIn('search_history(client="antigravity"', content)
 
         # Calling again should not duplicate the rule
         cli.ensure_antigravity_workspace_rule(workspace)
         content_after = rule_path.read_text(encoding="utf-8")
-        self.assertEqual(content_after.count("register_auto_save"), 1)
+        self.assertEqual(content_after.count("sync_workspace_data"), 1)
 
         # Verify _ensure_editor_rules_configured also includes AGENTS.md and .agents/rules/chronicle.md
         with open(os.path.join(os.path.dirname(__file__), "chat_core.py"), "r", encoding="utf-8") as f:
