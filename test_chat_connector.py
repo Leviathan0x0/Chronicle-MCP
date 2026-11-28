@@ -440,12 +440,14 @@ class ChatConnectorTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = self.tmp
         
+        cli_script = os.path.abspath("cli.py")
         process = subprocess.Popen(
-            [sys.executable, "cli.py", "setup"],
+            [sys.executable, cli_script, "setup"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            cwd=self.tmp,
             env=env
         )
         stdout, stderr = process.communicate(input=inputs, timeout=5)
@@ -471,12 +473,14 @@ class ChatConnectorTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = self.tmp
         
+        cli_script = os.path.abspath("cli.py")
         process = subprocess.Popen(
-            [sys.executable, "cli.py", "setup"],
+            [sys.executable, cli_script, "setup"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            cwd=self.tmp,
             env=env
         )
         stdout, stderr = process.communicate(input=inputs, timeout=5)
@@ -499,12 +503,14 @@ class ChatConnectorTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = self.tmp
         
+        cli_script = os.path.abspath("cli.py")
         process = subprocess.Popen(
-            [sys.executable, "cli.py", "setup"],
+            [sys.executable, cli_script, "setup"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            cwd=self.tmp,
             env=env
         )
         stdout, stderr = process.communicate(input=inputs, timeout=5)
@@ -512,11 +518,15 @@ class ChatConnectorTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0)
         self.assertIn("Antigravity", stdout)
         self.assertIn("Antigravity IDE", stdout)
-        self.assertIn("Antigravity 2.0", stdout)
+        self.assertIn("Antigravity App", stdout)
         
         # Ensure Antigravity CLI is not in the installed apps in the Live Dashboard
         live_section = stdout.split("Chronicle Environment Live")[1]
         self.assertNotIn("Antigravity CLI", live_section)
+        # Ensure canonical ~/.gemini/config/mcp_config.json was written without redundant ~/.antigravity* files
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, ".gemini", "config", "mcp_config.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, ".antigravity")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, ".antigravity-ide")))
 
     def test_cli_setup_wizard_interactive_mocked(self):
         from unittest.mock import patch
@@ -1189,6 +1199,76 @@ class ChatConnectorTests(unittest.TestCase):
         reset_summary = self.cc.build_knowledge_index(rebuild=False, summary_only=True)
         self.assertIn("roblox", reset_summary)
         self.assertNotIn("database", reset_summary)
+
+    def test_antigravity_config_detection_and_no_redundant_files(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        import cli
+
+        fake_home = Path(self.tmp) / "ag_home"
+        fake_home.mkdir(parents=True, exist_ok=True)
+
+        # 1. Fresh install defaults to ~/.gemini/config/mcp_config.json
+        self.assertEqual(
+            cli.resolve_antigravity_config_path(fake_home),
+            fake_home / ".gemini" / "config" / "mcp_config.json",
+        )
+
+        # 2. Legacy-only install (~/.gemini/antigravity) falls back to ~/.gemini/antigravity/mcp_config.json
+        (fake_home / ".gemini" / "antigravity").mkdir(parents=True, exist_ok=True)
+        self.assertEqual(
+            cli.resolve_antigravity_config_path(fake_home),
+            fake_home / ".gemini" / "antigravity" / "mcp_config.json",
+        )
+
+        # 3. Modern install (~/.gemini/config) takes precedence over legacy
+        (fake_home / ".gemini" / "config").mkdir(parents=True, exist_ok=True)
+        self.assertEqual(
+            cli.resolve_antigravity_config_path(fake_home),
+            fake_home / ".gemini" / "config" / "mcp_config.json",
+        )
+
+        # 4. get_config_paths for all variants never includes ~/.antigravity* or Application Support
+        with patch("pathlib.Path.home", return_value=fake_home):
+            for target in ("antigravity", "antigravity-app", "antigravity-ide", "antigravity-cli", "antigravity-2.0"):
+                paths = cli.get_config_paths(target)
+                self.assertEqual(paths[0], fake_home / ".gemini" / "config" / "mcp_config.json")
+                for p in paths:
+                    self.assertNotIn(".antigravity", str(p))
+                    self.assertNotIn("Application Support", str(p))
+
+            # 5. Deduplication across multiple Antigravity surfaces writes only once
+            seen = set()
+            cli.update_json_config("antigravity", seen_targets=seen)
+            cli.update_json_config("antigravity-app", seen_targets=seen)
+            cli.update_json_config("antigravity-ide", seen_targets=seen)
+            self.assertEqual(len(seen), 1)
+            self.assertTrue((fake_home / ".gemini" / "config" / "mcp_config.json").is_file())
+            self.assertFalse((fake_home / ".gemini" / "antigravity" / "mcp_config.json").exists())
+
+    def test_antigravity_workspace_rules_creation(self):
+        from pathlib import Path
+        import cli
+
+        workspace = Path(self.tmp) / "ag_workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+
+        rule_path = cli.ensure_antigravity_workspace_rule(workspace)
+        self.assertIsNotNone(rule_path)
+        self.assertEqual(rule_path, workspace.resolve() / ".agents" / "rules" / "chronicle.md")
+        content = rule_path.read_text(encoding="utf-8")
+        self.assertIn("register_auto_save", content)
+
+        # Calling again should not duplicate the rule
+        cli.ensure_antigravity_workspace_rule(workspace)
+        content_after = rule_path.read_text(encoding="utf-8")
+        self.assertEqual(content_after.count("register_auto_save"), 1)
+
+        # Verify _ensure_editor_rules_configured also includes AGENTS.md and .agents/rules/chronicle.md
+        with open(os.path.join(os.path.dirname(__file__), "chat_core.py"), "r", encoding="utf-8") as f:
+            core_src = f.read()
+        self.assertIn('"AGENTS.md"', core_src)
+        self.assertIn('".agents/rules/chronicle.md"', core_src)
 
 
 if __name__ == "__main__":

@@ -828,7 +828,9 @@ class ChatConnector:
                 ".continuerules",
                 ".coderules",
                 ".aider.instructions.md",
-                ".github/copilot-instructions.md"
+                ".github/copilot-instructions.md",
+                "AGENTS.md",
+                ".agents/rules/chronicle.md",
             ]
             for rule_file in rule_files:
                 rule_path = os.path.join(cwd, rule_file)

@@ -20,6 +20,7 @@ SUPPORTED_TARGETS = [
     "claude-desktop",
     "chatgpt-desktop",
     "antigravity",
+    "antigravity-app",
     "antigravity-ide",
     "antigravity-2.0",
     "antigravity-cli",
@@ -335,8 +336,10 @@ def search_config_paths(app_name):
                                 pass
 
                     # If we found matching directory, also propose creating mcp.json/mcp_config.json inside it
-                    found_paths.append(item / "mcp.json")
-                    found_paths.append(item / "mcp_config.json")
+                    # (skip for Antigravity, whose official global MCP config lives under ~/.gemini/)
+                    if not app_clean.startswith("antigravity"):
+                        found_paths.append(item / "mcp.json")
+                        found_paths.append(item / "mcp_config.json")
         except OSError:
             pass
 
@@ -427,42 +430,104 @@ PATH_TEMPLATES = {
         "{APP_SUPPORT}/ai.opencode.desktop/mcp_config.json",
     ],
     "antigravity": [
-        "{HOME}/.antigravity/mcp.json",
-        "{HOME}/.gemini/antigravity/mcp_config.json",
-        "{HOME}/.gemini/antigravity/mcp.json",
         "{HOME}/.gemini/config/mcp_config.json",
-        "{APP_SUPPORT}/Antigravity/mcp.json",
-        "{APP_SUPPORT}/Antigravity/mcp_config.json",
-        "{APP_SUPPORT}/antigravity/mcp.json",
-        "{APP_SUPPORT}/antigravity/mcp_config.json",
-        "{XDG_CONFIG_HOME}/Antigravity/mcp.json",
-        "{XDG_CONFIG_HOME}/Antigravity/mcp_config.json",
-        "{XDG_CONFIG_HOME}/antigravity/mcp.json",
-        "{XDG_CONFIG_HOME}/antigravity/mcp_config.json",
+        "{HOME}/.gemini/antigravity/mcp_config.json",
+    ],
+    "antigravity-app": [
+        "{HOME}/.gemini/config/mcp_config.json",
+        "{HOME}/.gemini/antigravity/mcp_config.json",
     ],
     "antigravity-ide": [
-        "{HOME}/.antigravity-ide/mcp.json",
-        "{HOME}/.gemini/antigravity-ide/mcp_config.json",
-        "{HOME}/.gemini/antigravity-ide/mcp.json",
-        "{APP_SUPPORT}/Antigravity IDE/mcp.json",
-        "{APP_SUPPORT}/Antigravity IDE/mcp_config.json",
-        "{XDG_CONFIG_HOME}/Antigravity IDE/mcp.json",
+        "{HOME}/.gemini/config/mcp_config.json",
+        "{HOME}/.gemini/antigravity/mcp_config.json",
     ],
     "antigravity-2.0": [
-        "{HOME}/.antigravity-2.0/mcp.json",
-        "{HOME}/.gemini/antigravity-2.0/mcp_config.json",
-        "{HOME}/.gemini/antigravity-2.0/mcp.json",
-        "{APP_SUPPORT}/Antigravity 2.0/mcp.json",
-        "{XDG_CONFIG_HOME}/Antigravity 2.0/mcp.json",
+        "{HOME}/.gemini/config/mcp_config.json",
+        "{HOME}/.gemini/antigravity/mcp_config.json",
     ],
     "antigravity-cli": [
-        "{HOME}/.antigravity-cli/mcp.json",
-        "{HOME}/.gemini/antigravity-cli/mcp_config.json",
-        "{HOME}/.gemini/antigravity-cli/mcp.json",
-        "{APP_SUPPORT}/Antigravity CLI/mcp.json",
-        "{XDG_CONFIG_HOME}/Antigravity CLI/mcp.json",
+        "{HOME}/.gemini/config/mcp_config.json",
+        "{HOME}/.gemini/antigravity/mcp_config.json",
     ],
 }
+
+
+def detect_installed_antigravity_surfaces(home: Path | None = None) -> dict[str, bool]:
+    """Detects which Antigravity surfaces (App, IDE, CLI) are present on the system."""
+    home = home or Path.home()
+    base_paths = _get_platform_base_paths(home)
+    app_support = Path(base_paths["APP_SUPPORT"]) if base_paths["APP_SUPPORT"] else None
+    xdg_config = Path(base_paths["XDG_CONFIG_HOME"])
+
+    has_app = (home / ".gemini" / "config").is_dir()
+    if not has_app and sys.platform == "darwin":
+        has_app = Path("/Applications/Antigravity.app").exists() or (
+            app_support is not None and (app_support / "Antigravity").is_dir()
+        )
+    elif not has_app and sys.platform == "win32":
+        has_app = app_support is not None and (app_support / "Antigravity").is_dir()
+    elif not has_app:
+        has_app = (xdg_config / "Antigravity").is_dir()
+
+    has_ide = (
+        (home / ".gemini" / "antigravity-ide").is_dir()
+        or (home / ".gemini" / "antigravity").is_dir()
+        or shutil.which("antigravity-ide") is not None
+    )
+    if not has_ide and sys.platform == "darwin":
+        has_ide = Path("/Applications/Antigravity IDE.app").exists()
+
+    has_cli = (
+        shutil.which("agy") is not None
+        or (home / ".gemini" / "antigravity-cli").is_dir()
+    )
+
+    return {
+        "antigravity-app": has_app,
+        "antigravity-ide": has_ide,
+        "antigravity-cli": has_cli,
+    }
+
+
+def resolve_antigravity_config_path(home: Path | None = None) -> Path:
+    """Resolves the canonical Antigravity mcp_config.json path for the installed version."""
+    home = home or Path.home()
+    modern = home / ".gemini" / "config" / "mcp_config.json"
+    legacy = home / ".gemini" / "antigravity" / "mcp_config.json"
+
+    if modern.exists() or (home / ".gemini" / "config").is_dir():
+        return modern
+    if legacy.exists() or (home / ".gemini" / "antigravity").is_dir():
+        return legacy
+    return modern
+
+
+def ensure_antigravity_workspace_rule(workspace_dir: Path | None = None) -> Path | None:
+    """Creates or updates .agents/rules/chronicle.md in a project workspace for Antigravity."""
+    target_dir = (workspace_dir or Path.cwd()).resolve()
+    home_dir = Path.home().resolve()
+    if target_dir == home_dir or target_dir == Path(target_dir.anchor):
+        return None
+
+    rule_path = target_dir / ".agents" / "rules" / "chronicle.md"
+    rule_content = (
+        "# Chronicle Auto-Save Rule\n"
+        'At the beginning of the chat session, call the "manage_session_state" tool '
+        'with action="register_auto_save" to register this conversation. Provide a descriptive title '
+        "based on the user's initial prompt. As the conversation progresses, periodically update the "
+        "registration payload to keep it current.\n"
+    )
+    try:
+        rule_path.parent.mkdir(parents=True, exist_ok=True)
+        if not rule_path.exists():
+            rule_path.write_text(rule_content, encoding="utf-8")
+        else:
+            existing = rule_path.read_text(encoding="utf-8", errors="replace")
+            if "register_auto_save" not in existing and "register_session_for_auto_save" not in existing:
+                rule_path.write_text(existing.rstrip() + "\n\n" + rule_content, encoding="utf-8")
+        return rule_path
+    except OSError:
+        return None
 
 
 def _get_platform_base_paths(home):
@@ -509,6 +574,17 @@ def get_config_paths(app_name):
     if name in custom_apps:
         return [Path(p) for p in custom_apps[name]]
 
+    app_slug = name.lower().replace(" ", "").replace("-", "")
+    if "antigravity" in app_slug:
+        home = Path.home()
+        primary = resolve_antigravity_config_path(home)
+        candidates = [
+            primary,
+            home / ".gemini" / "config" / "mcp_config.json",
+            home / ".gemini" / "antigravity" / "mcp_config.json",
+        ]
+        return list(dict.fromkeys(candidates))
+
     paths = []
     # First, search dynamically for existing files on the system matching the app_name
     dynamic_paths = search_config_paths(app_name)
@@ -517,7 +593,6 @@ def get_config_paths(app_name):
 
     home = Path.home()
     base_paths = _get_platform_base_paths(home)
-    app_slug = name.lower().replace(" ", "").replace("-", "")
 
     # Look for a specific template for the app
     clean_name = name.lower().strip()
@@ -527,15 +602,6 @@ def get_config_paths(app_name):
         template_key = clean_name.replace(" ", "-")
     elif app_slug in PATH_TEMPLATES:
         template_key = app_slug
-    elif "antigravity" in app_slug:
-        if "ide" in app_slug:
-            template_key = "antigravity-ide"
-        elif "2" in app_slug:
-            template_key = "antigravity-2.0"
-        elif "cli" in app_slug:
-            template_key = "antigravity-cli"
-        else:
-            template_key = "antigravity"
     elif app_slug == "cursoragent":
         template_key = "cursor"
     elif app_slug in ["visualstudiocode", "code"]:
@@ -707,14 +773,20 @@ def get_mcp_config():
     }
 
 
-def update_json_config(app_name):
+def update_json_config(app_name, seen_targets: set[Path] | None = None):
     """Safely injects the chronicle-mcp configuration into the resolved target application JSON."""
     file_paths = get_config_paths(app_name)
     existing_paths = [p for p in file_paths if p.exists()]
-    target_paths = existing_paths if existing_paths else file_paths[:1]
+    if "antigravity" in app_name.lower():
+        target_paths = [existing_paths[0]] if existing_paths else file_paths[:1]
+    else:
+        target_paths = existing_paths if existing_paths else file_paths[:1]
     updated_paths = []
 
     for file_path in target_paths:
+        resolved_target = file_path.resolve()
+        if seen_targets is not None and resolved_target in seen_targets:
+            continue
         try:
             # For new files, ensure parent directory exists
             if not file_path.exists():
@@ -785,6 +857,8 @@ def update_json_config(app_name):
                 f"Successfully configured chronicle-mcp inside {app_name} at: {file_path}"
             )
             updated_paths.append(file_path)
+            if seen_targets is not None:
+                seen_targets.add(resolved_target)
         except (IOError, OSError) as e:
             print(
                 f"Error updating {app_name} configuration at {file_path}: {e}",
@@ -863,22 +937,23 @@ def select_apps_interactive(error_msgs=None):
         {"id": "other", "title": "Other (Enter custom entry)", "checked": False},
     ]
 
+    detected_ag = detect_installed_antigravity_surfaces()
     sub_options = [
         {
             "id": "antigravity-ide",
-            "title": "Antigravity IDE",
+            "title": "Antigravity IDE" + (" (detected)" if detected_ag.get("antigravity-ide") else ""),
             "checked": False,
             "indent": True,
         },
         {
-            "id": "antigravity-2.0",
-            "title": "Antigravity 2.0",
+            "id": "antigravity-app",
+            "title": "Antigravity App" + (" (detected)" if detected_ag.get("antigravity-app") else ""),
             "checked": False,
             "indent": True,
         },
         {
             "id": "antigravity-cli",
-            "title": "Antigravity CLI",
+            "title": "Antigravity CLI" + (" (detected)" if detected_ag.get("antigravity-cli") else ""),
             "checked": False,
             "indent": True,
         },
@@ -1175,7 +1250,7 @@ def run_setup_wizard():
                 if has_antigravity:
                     selected_apps.append("antigravity")
                     sub_choices = input(
-                        "Select Antigravity options: [1] Antigravity IDE, [2] Antigravity 2.0, [3] Antigravity CLI (comma-separated): "
+                        "Select Antigravity options: [1] Antigravity IDE, [2] Antigravity App, [3] Antigravity CLI (comma-separated): "
                     ).strip()
                     if sub_choices:
                         sub_parts = [
@@ -1183,7 +1258,7 @@ def run_setup_wizard():
                         ]
                         sub_mapping = {
                             1: "antigravity-ide",
-                            2: "antigravity-2.0",
+                            2: "antigravity-app",
                             3: "antigravity-cli",
                         }
                         for sp in sub_parts:
@@ -1260,6 +1335,7 @@ def run_setup_wizard():
         "claude-desktop": "Claude Desktop",
         "chatgpt-desktop": "ChatGPT Desktop",
         "antigravity": "Antigravity",
+        "antigravity-app": "Antigravity App",
         "antigravity-ide": "Antigravity IDE",
         "antigravity-2.0": "Antigravity 2.0",
         "antigravity-cli": "Antigravity CLI",
@@ -1267,9 +1343,14 @@ def run_setup_wizard():
     }
 
     installed_apps = []
+    seen_targets: set[Path] = set()
     for app in selected_apps:
-        update_json_config(app)
+        update_json_config(app, seen_targets=seen_targets)
         installed_apps.append(app_titles.get(app, app.title().replace("-", " ")))
+
+    ag_rule_path = None
+    if any("antigravity" in app.lower() for app in selected_apps):
+        ag_rule_path = ensure_antigravity_workspace_rule()
 
     print(
         "\n\033[38;5;99m── Chronicle Environment Live ──────────────────────────────────\033[0m"
@@ -1281,6 +1362,8 @@ def run_setup_wizard():
         )
     else:
         print(" \033[33m⚠\033[0m No applications configured for auto-save.")
+    if ag_rule_path:
+        print(f" \033[32m✓\033[0m Antigravity Rule : {ag_rule_path}")
     print("\n  How to run the server manually:")
     print("  $ uvx --from chronicle-mcp-server chronicle")
     print("\n  recalled in <1ms · 100% local · zero cloud")
