@@ -543,6 +543,72 @@ def ensure_antigravity_workspace_rule(workspace_dir: Path | None = None) -> Path
         return None
 
 
+def ensure_antigravity_global_rule(home_dir: Path | None = None) -> Path | None:
+    """Creates or updates ~/.gemini/config/rules/chronicle.md for global Antigravity setups."""
+    target_home = (home_dir or Path.home()).resolve()
+    rule_path = target_home / ".gemini" / "config" / "rules" / "chronicle.md"
+    rule_body = (
+        "# Chronicle Continuity Rule\n\n"
+        'At the beginning of a project session, call `get_handoff_status(client="<current_project_name>")` '
+        'to check for active handoffs, and run `sync_workspace_data` with '
+        '`source_type="agent_transcripts"`, `client="antigravity"`, and `limit=10` to index recent native transcripts.\n'
+        'Use `search_history(client="antigravity", ...)` when prior context is needed, and call '
+        '`save_handoff_receipt(client="<current_project_name>", ...)` at major milestones.\n'
+    )
+    rule_content = "---\ntrigger: always_on\n---\n\n" + rule_body
+    try:
+        rule_path.parent.mkdir(parents=True, exist_ok=True)
+        if not rule_path.exists():
+            rule_path.write_text(rule_content, encoding="utf-8")
+        else:
+            existing = rule_path.read_text(encoding="utf-8", errors="replace")
+            has_rule = (
+                "sync_workspace_data" in existing
+                or "register_auto_save" in existing
+                or "register_session_for_auto_save" in existing
+            )
+            if not has_rule:
+                if existing.lstrip().startswith("---"):
+                    rule_path.write_text(existing.rstrip() + "\n\n" + rule_body, encoding="utf-8")
+                else:
+                    rule_path.write_text("---\ntrigger: always_on\n---\n\n" + existing.rstrip() + "\n\n" + rule_body, encoding="utf-8")
+            elif not existing.lstrip().startswith("---"):
+                rule_path.write_text("---\ntrigger: always_on\n---\n\n" + existing.lstrip(), encoding="utf-8")
+        return rule_path
+    except OSError:
+        return None
+
+
+def ensure_antigravity_global_skill(home_dir: Path | None = None) -> Path | None:
+    """Creates or updates ~/.gemini/config/skills/chronicle/SKILL.md for the /chronicle command."""
+    target_home = (home_dir or Path.home()).resolve()
+    skill_path = target_home / ".gemini" / "config" / "skills" / "chronicle" / "SKILL.md"
+    skill_content = (
+        "---\n"
+        "name: chronicle\n"
+        "description: Sync recent Antigravity transcripts, check project handoffs, search past sessions, "
+        "or record a handoff receipt via Chronicle MCP.\n"
+        "---\n\n"
+        "# Chronicle Continuity Skill\n\n"
+        "When the user invokes `/chronicle` or asks to resume/save project context:\n\n"
+        "1. Determine `<current_project_name>` from the active workspace root directory name.\n"
+        "2. Call `get_handoff_status(client=\"<current_project_name>\")` to check for active handoffs.\n"
+        "3. Call `sync_workspace_data(source_type=\"agent_transcripts\", client=\"antigravity\", limit=10)` "
+        "to index recent native transcripts.\n"
+        "4. If the user asks about past work or decisions, call `search_history(client=\"antigravity\", ...)` "
+        "and `get_chat_logs(client=\"antigravity\", view_type=\"summary\", ...)`.\n"
+        "5. If the user asks to save a milestone or handoff (e.g. `/chronicle handoff`), call "
+        "`save_handoff_receipt(client=\"<current_project_name>\", ...)`.\n"
+    )
+    try:
+        skill_path.parent.mkdir(parents=True, exist_ok=True)
+        if not skill_path.exists():
+            skill_path.write_text(skill_content, encoding="utf-8")
+        return skill_path
+    except OSError:
+        return None
+
+
 def _get_platform_base_paths(home):
     system = sys.platform
     app_support = ""
@@ -1433,8 +1499,13 @@ def run_setup_wizard():
         installed_apps.append(app_titles.get(app, app.title().replace("-", " ")))
 
     ag_rule_path = None
+    ag_skill_path = None
     if any("antigravity" in app.lower() for app in selected_apps):
-        ag_rule_path = ensure_antigravity_workspace_rule()
+        if install_scope == "project":
+            ag_rule_path = ensure_antigravity_workspace_rule()
+        else:
+            ag_rule_path = ensure_antigravity_global_rule()
+            ag_skill_path = ensure_antigravity_global_skill()
 
     print(
         "\n\033[38;5;99m── Chronicle Environment Live ──────────────────────────────────\033[0m"
@@ -1454,6 +1525,8 @@ def run_setup_wizard():
         print(" \033[33m⚠\033[0m No applications configured for auto-save.")
     if ag_rule_path:
         print(f" \033[32m✓\033[0m Antigravity Rule : {ag_rule_path}")
+    if ag_skill_path:
+        print(f" \033[32m✓\033[0m Antigravity Skill: {ag_skill_path}")
     print("\n  How to run the server manually:")
     print("  $ uvx --from chronicle-mcp-server chronicle")
     print("\n  recalled in <1ms · 100% local · zero cloud")

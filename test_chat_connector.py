@@ -1354,6 +1354,46 @@ class ChatConnectorTests(unittest.TestCase):
         self.assertTrue((project_dir / ".agents" / "rules" / "chronicle.md").is_file())
         # Global Antigravity config must NOT be created
         self.assertFalse((fake_home / ".gemini" / "config" / "mcp_config.json").exists())
+        self.assertFalse((fake_home / ".gemini" / "config" / "rules" / "chronicle.md").exists())
+        self.assertFalse((fake_home / ".gemini" / "config" / "skills" / "chronicle" / "SKILL.md").exists())
+
+    def test_global_scope_installation_creates_antigravity_rule_and_skill(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        fake_home = Path(self.tmp) / "global_home"
+        project_dir = Path(self.tmp) / "global_project"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        project_dir.mkdir(parents=True, exist_ok=True)
+
+        # Inputs: skip split, default storage, select Antigravity (8), sub-option App (2), scope = global (1)
+        inputs = "\n\n8\n2\n1\n"
+        env = dict(os.environ)
+        env["HOME"] = str(fake_home)
+
+        cli_script = os.path.abspath("cli.py")
+        process = subprocess.Popen(
+            [sys.executable, cli_script, "setup"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=str(project_dir),
+            env=env,
+        )
+        stdout, stderr = process.communicate(input=inputs, timeout=5)
+
+        self.assertEqual(process.returncode, 0, msg=stderr)
+        self.assertIn("Global", stdout)
+        global_rule = fake_home / ".gemini" / "config" / "rules" / "chronicle.md"
+        global_skill = fake_home / ".gemini" / "config" / "skills" / "chronicle" / "SKILL.md"
+        self.assertTrue((fake_home / ".gemini" / "config" / "mcp_config.json").is_file())
+        self.assertTrue(global_rule.is_file())
+        self.assertTrue(global_skill.is_file())
+        self.assertIn("<current_project_name>", global_rule.read_text(encoding="utf-8"))
+        self.assertIn("name: chronicle", global_skill.read_text(encoding="utf-8"))
+        self.assertFalse((project_dir / ".agents" / "rules" / "chronicle.md").exists())
 
 
 if __name__ == "__main__":
