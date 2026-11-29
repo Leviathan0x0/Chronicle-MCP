@@ -2158,18 +2158,15 @@ class ChatConnector:
             scan_items = scan_items[:limit]
         except Exception as e:
             return {"error": f"Failed to list transcripts: {e}", "imported": []}
+        dest_client = (target_client or "").strip() or client
+        chats_dir = self.resolve_chats_dir(dest_client)
+        abs_chats_dir = os.path.abspath(chats_dir)
         for src_path, file, title in scan_items:
             if not os.path.isfile(src_path) or os.path.getsize(src_path) > MAX_FILE_SIZE:
                 continue
             try:
-                messages = parse_external_transcript(src_path)
-                if not messages:
-                    continue
                 dest_name = sanitize_filename(title)
-                dest_client = target_client or client
-                chats_dir = self.resolve_chats_dir(dest_client)
                 dest = os.path.join(chats_dir, f"{dest_name}.json")
-                abs_chats_dir = os.path.abspath(chats_dir)
                 abs_dest = os.path.abspath(dest)
                 try:
                     if os.path.commonpath([abs_dest, abs_chats_dir]) != abs_chats_dir:
@@ -2183,6 +2180,9 @@ class ChatConnector:
                     status = "updated"
                 else:
                     status = "imported"
+                messages = parse_external_transcript(src_path)
+                if not messages:
+                    continue
                 payload = {
                     "title": title,
                     "messages": messages,
@@ -2621,13 +2621,14 @@ class ChatConnector:
         target_client: str | None = None,
     ) -> dict | str:
         """Unified data injection and sync pipeline."""
+        dest_client = (target_client or "").strip() or client
         if source_type == "raw_content":
             if not title:
                 title = f"imported_chat_{datetime.now(timezone.utc).strftime('%H%M%S')}"
-            return self.import_chat_from_content(title=title, content=payload, client=target_client or client)
+            return self.import_chat_from_content(title=title, content=payload, client=dest_client)
         elif source_type == "local_path":
             path_str = str(payload) if payload else ""
-            return self.import_chat_from_local_path(source_path=path_str, title=title, client=target_client or client)
+            return self.import_chat_from_local_path(source_path=path_str, title=title, client=dest_client)
         elif source_type == "cursor_agent_transcripts":
             return self.sync_cursor_agent_transcripts(limit=limit)
         else:

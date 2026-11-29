@@ -136,7 +136,7 @@ The wizard guides you through the following phases:
 > 4. **Select Your Target IDEs**:
 >    - Press `Down Arrow` to scroll down to VS Code, Trae, etc.
 >    - Press `Space` to toggle selections.
->    - If you select Antigravity, checking it will automatically expand sub-choices (Antigravity IDE, Antigravity App, Antigravity CLI) right underneath! All Antigravity surfaces share `~/.gemini/config/mcp_config.json` (with automatic fallback to `~/.gemini/antigravity/mcp_config.json` for legacy IDE-only installs) and create `.agents/rules/chronicle.md` in the current project workspace.
+>    - If you select Antigravity, checking it will automatically expand sub-choices (Antigravity IDE, Antigravity App, Antigravity CLI) right underneath! All Antigravity surfaces share `~/.gemini/config/mcp_config.json` (with automatic fallback to `~/.gemini/antigravity/mcp_config.json` for legacy IDE-only installs). Depending on the selected scope, setup also writes the global continuity rule (`~/.gemini/config/rules/chronicle.md`) and `/chronicle` skill (`~/.gemini/config/skills/chronicle/SKILL.md`), or `.agents/rules/chronicle.md` in the current project workspace.
 >    - Scroll down to **Other (Enter custom entry)** and type any system-specific folder name to add emerging editors.
 >    - **Real-time Path Validation**: If the custom configuration path parent doesn't exist, a warning alerts you at the bottom: `⚠ App/IDE "<name>" was not found on your system.`. Erase it with `Backspace` or type a valid path to proceed.
 > 5. **Choose Scope & Launch**: Choose between **Global** (user-wide, default) or **Active project only** (`<cwd>`, e.g. `.agents/mcp_config.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.mcp.json`), then press `Enter` to write the JSON configuration file. The Live Environment Dashboard will display a complete summary of your workspace configs.
@@ -203,8 +203,11 @@ Once selections are confirmed, Chronicle automatically resolves `uvx` paths on y
 
 ```text
 ── Chronicle Environment Live ──────────────────────────────────
- ✓ Storage Folder : /Users/username/universal-chats
+ ✓ Storage Folder  : /Users/username/universal-chats
+ ✓ Install Scope   : Global
  ✓ Auto-Saved Configs for: [Cursor, Antigravity IDE]
+ ✓ Antigravity Rule  : ~/.gemini/config/rules/chronicle.md
+ ✓ Antigravity Skill : ~/.gemini/config/skills/chronicle/SKILL.md
 
   How to run the server manually:
   $ uvx --from chronicle-mcp-server chronicle
@@ -254,7 +257,7 @@ The CLI wrapper provides out-of-the-box support for leading AI-assisted developm
   - macOS: `~/Library/Application Support/Trae/mcp.json`
   - Windows: `%APPDATA%/Trae/mcp.json`
   - Linux: `~/.config/Trae/mcp.json`
-- **Antigravity (App / IDE / CLI)**: Shares the global configuration at `~/.gemini/config/mcp_config.json` (and automatically falls back to `~/.gemini/antigravity/mcp_config.json` only on legacy IDE-only installations). Setup also writes `.agents/rules/chronicle.md` in the current workspace, and `sync_workspace_data(source_type="agent_transcripts", client="antigravity")` imports Antigravity session transcripts from `~/.gemini/antigravity/brain/`.
+- **Antigravity (App / IDE / CLI)**: Shares the global configuration at `~/.gemini/config/mcp_config.json` (and automatically falls back to `~/.gemini/antigravity/mcp_config.json` only on legacy IDE-only installations). In **Global** scope, setup also creates `~/.gemini/config/rules/chronicle.md` and the `/chronicle` skill at `~/.gemini/config/skills/chronicle/SKILL.md`; in **Active project only** scope, it writes `.agents/rules/chronicle.md` in the current workspace. `sync_workspace_data(source_type="agent_transcripts", client="antigravity")` imports Antigravity session transcripts from `~/.gemini/antigravity/brain/` and refreshes previously imported files whenever their source `mtime` advances (or into a separate namespace via `target_client`).
 - **Dynamic Fallback Engine**: For emerging platforms (such as Kiro, MiniMax, Qwen Code, or Grok Build), the CLI employs a fallback search pattern. It first checks for a user home dot-directory configuration (such as `~/.<app_name>/mcp.json`). If that directory is missing, it creates the app-specific configuration in the standard application support folder for the respective platform (e.g. `~/Library/Application Support/<app_name>/mcp.json` on macOS).
 
 </details>
@@ -365,7 +368,8 @@ Chronicle consolidates its behaviors into 8 parameterized tools (six core tools 
   - `title` (str, optional): Target file name or title for imports.
   - `source_dir` (str, optional): Override folder directory for scanning transcripts.
   - `limit` (int ≥ 1, default: 50): Maximum files to synchronize.
-  - `client` (str, default: "default"): Subfolder client identifier.
+  - `client` (str, default: "default"): Subfolder client identifier (for `agent_transcripts`, also selects the source editor).
+  - `target_client` (str, optional): Destination archive namespace for `agent_transcripts` (e.g., project name) when it differs from the source editor in `client`. Defaults to `client`.
 
 ### 4. `compile_project_insights`
 

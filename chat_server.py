@@ -268,7 +268,8 @@ def get_chat_logs(
         "file path inside the archive, the current directory, the temp directory or a configured transcripts "
         "folder (other paths are refused); 'agent_transcripts': scans the transcripts folder for 'client' "
         "('cursor', 'continue', 'cline', 'copilot', 'antigravity', or source_dir) and imports up to 'limit' newest files, "
-        "skipping ones already imported; 'cursor_agent_transcripts' is a deprecated alias for Cursor.\n"
+        "skipping unchanged files and refreshing previously imported files whose source mtime is newer; "
+        "'cursor_agent_transcripts' is a deprecated alias for Cursor. Pass 'target_client' to store imports in a separate archive namespace.\n"
         "Writes new JSON files into the archive and updates the search index; never deletes. Imports with "
         "an existing title overwrite that chat. Returns a confirmation string for single imports, or "
         "{imported: [{file, status, dest}], errors, total_scanned} for folder syncs."
@@ -305,8 +306,8 @@ def sync_workspace_data(
         str | None,
         Field(
             description=(
-                "Optional destination archive namespace for 'agent_transcripts' (e.g. project name) when it "
-                "differs from the source editor in 'client'. Defaults to 'client'."
+                "Optional destination archive namespace (e.g. project name) for 'agent_transcripts', "
+                "'raw_content', or 'local_path' when it differs from 'client'. Defaults to 'client'."
             )
         ),
     ] = None,

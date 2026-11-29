@@ -440,7 +440,7 @@ class ChatConnectorTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = self.tmp
         
-        cli_script = os.path.abspath("cli.py")
+        cli_script = os.path.join(os.path.dirname(__file__), "cli.py")
         process = subprocess.Popen(
             [sys.executable, cli_script, "setup"],
             stdin=subprocess.PIPE,
@@ -473,7 +473,7 @@ class ChatConnectorTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = self.tmp
         
-        cli_script = os.path.abspath("cli.py")
+        cli_script = os.path.join(os.path.dirname(__file__), "cli.py")
         process = subprocess.Popen(
             [sys.executable, cli_script, "setup"],
             stdin=subprocess.PIPE,
@@ -503,7 +503,7 @@ class ChatConnectorTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = self.tmp
         
-        cli_script = os.path.abspath("cli.py")
+        cli_script = os.path.join(os.path.dirname(__file__), "cli.py")
         process = subprocess.Popen(
             [sys.executable, cli_script, "setup"],
             stdin=subprocess.PIPE,
@@ -1335,7 +1335,7 @@ class ChatConnectorTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = str(fake_home)
 
-        cli_script = os.path.abspath("cli.py")
+        cli_script = os.path.join(os.path.dirname(__file__), "cli.py")
         process = subprocess.Popen(
             [sys.executable, cli_script, "setup"],
             stdin=subprocess.PIPE,
@@ -1372,7 +1372,7 @@ class ChatConnectorTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = str(fake_home)
 
-        cli_script = os.path.abspath("cli.py")
+        cli_script = os.path.join(os.path.dirname(__file__), "cli.py")
         process = subprocess.Popen(
             [sys.executable, cli_script, "setup"],
             stdin=subprocess.PIPE,
@@ -1394,6 +1394,72 @@ class ChatConnectorTests(unittest.TestCase):
         self.assertIn("<current_project_name>", global_rule.read_text(encoding="utf-8"))
         self.assertIn("name: chronicle", global_skill.read_text(encoding="utf-8"))
         self.assertFalse((project_dir / ".agents" / "rules" / "chronicle.md").exists())
+
+    def test_antigravity_edge_cases_and_target_client_whitespace(self):
+        from pathlib import Path
+        import cli
+        import chat_server
+
+        # 1. Whitespace-only target_client falls back to client and works with raw_content + chat_server
+        raw_res = self.cc.sync_workspace_data(
+            source_type="raw_content",
+            payload=[{"role": "user", "content": "hello"}],
+            title="ws_fallback_test",
+            client="myclient",
+            target_client="   ",
+        )
+        self.assertIn("ws_fallback_test.json", str(raw_res))
+        self.assertTrue(os.path.isfile(os.path.join(self.cc.resolve_chats_dir("myclient"), "ws_fallback_test.json")))
+
+        with unittest.mock.patch.object(chat_server, "cc", self.cc):
+            srv_res = chat_server.sync_workspace_data(
+                source_type="raw_content",
+                payload=[{"role": "user", "content": "via mcp"}],
+                title="srv_target_test",
+                client="antigravity",
+                target_client="ProjNS",
+            )
+            self.assertIn("srv_target_test.json", str(srv_res))
+            self.assertTrue(os.path.isfile(os.path.join(self.cc.resolve_chats_dir("ProjNS"), "srv_target_test.json")))
+
+        # 2. ensure_antigravity_workspace_rule refuses HOME and root
+        self.assertIsNone(cli.ensure_antigravity_workspace_rule(Path.home()))
+
+        # 3. ensure_antigravity_global_rule upgrades existing rule without frontmatter and preserves custom text
+        fake_home = Path(self.tmp) / "edge_home"
+        rule_file = fake_home / ".gemini" / "config" / "rules" / "chronicle.md"
+        rule_file.parent.mkdir(parents=True, exist_ok=True)
+        rule_file.write_text("# Custom Rule\n", encoding="utf-8")
+        cli.ensure_antigravity_global_rule(fake_home)
+        upgraded = rule_file.read_text(encoding="utf-8")
+        self.assertTrue(upgraded.startswith("---\ntrigger: always_on\n---\n"))
+        self.assertIn("# Custom Rule", upgraded)
+        self.assertIn("sync_workspace_data", upgraded)
+
+        # Idempotent on second call
+        cli.ensure_antigravity_global_rule(fake_home)
+        self.assertEqual(rule_file.read_text(encoding="utf-8").count("sync_workspace_data"), 1)
+
+        # 4. ensure_antigravity_global_skill preserves existing customized SKILL.md
+        skill_file = fake_home / ".gemini" / "config" / "skills" / "chronicle" / "SKILL.md"
+        skill_file.parent.mkdir(parents=True, exist_ok=True)
+        skill_file.write_text("---\nname: chronicle\n---\n# Custom Skill\n", encoding="utf-8")
+        cli.ensure_antigravity_global_skill(fake_home)
+        self.assertIn("# Custom Skill", skill_file.read_text(encoding="utf-8"))
+
+        # 5. resolve_antigravity_config_path keeps legacy mcp_config.json even when ~/.gemini/config/rules/ exists
+        legacy_cfg = fake_home / ".gemini" / "antigravity" / "mcp_config.json"
+        legacy_cfg.parent.mkdir(parents=True, exist_ok=True)
+        legacy_cfg.write_text("{}", encoding="utf-8")
+        self.assertEqual(cli.resolve_antigravity_config_path(fake_home), legacy_cfg)
+
+        # 6. get_project_config_path resolves project targets and refuses HOME
+        proj = Path(self.tmp) / "proj_paths"
+        proj.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(cli.get_project_config_path("cursor", proj), proj.resolve() / ".cursor" / "mcp.json")
+        self.assertEqual(cli.get_project_config_path("vscode", proj), proj.resolve() / ".vscode" / "mcp.json")
+        self.assertEqual(cli.get_project_config_path("claude", proj), proj.resolve() / ".mcp.json")
+        self.assertIsNone(cli.get_project_config_path("cursor", Path.home()))
 
 
 if __name__ == "__main__":

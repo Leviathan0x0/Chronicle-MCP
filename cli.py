@@ -495,11 +495,42 @@ def resolve_antigravity_config_path(home: Path | None = None) -> Path:
     modern = home / ".gemini" / "config" / "mcp_config.json"
     legacy = home / ".gemini" / "antigravity" / "mcp_config.json"
 
-    if modern.exists() or (home / ".gemini" / "config").is_dir():
+    if modern.exists():
         return modern
-    if legacy.exists() or (home / ".gemini" / "antigravity").is_dir():
+    if legacy.exists():
+        return legacy
+    if (home / ".gemini" / "config").is_dir():
+        return modern
+    if (home / ".gemini" / "antigravity").is_dir():
         return legacy
     return modern
+
+
+def _write_antigravity_rule_file(rule_path: Path, rule_body: str) -> Path | None:
+    """Writes or upgrades an Antigravity always_on rule markdown file idempotently."""
+    rule_content = "---\ntrigger: always_on\n---\n\n" + rule_body
+    try:
+        rule_path.parent.mkdir(parents=True, exist_ok=True)
+        if not rule_path.exists():
+            rule_path.write_text(rule_content, encoding="utf-8")
+        else:
+            existing = rule_path.read_text(encoding="utf-8", errors="replace")
+            has_rule = (
+                "sync_workspace_data" in existing
+                or "register_auto_save" in existing
+                or "register_session_for_auto_save" in existing
+            )
+            if not has_rule:
+                if existing.lstrip().startswith("---"):
+                    rule_path.write_text(existing.rstrip() + "\n\n" + rule_body, encoding="utf-8")
+                else:
+                    rule_path.write_text("---\ntrigger: always_on\n---\n\n" + existing.rstrip() + "\n\n" + rule_body, encoding="utf-8")
+            elif not existing.lstrip().startswith("---"):
+                rule_path.write_text("---\ntrigger: always_on\n---\n\n" + existing.lstrip(), encoding="utf-8")
+        return rule_path
+    except OSError as e:
+        print(f"Warning: Could not write Antigravity rule at {rule_path}: {e}", file=sys.stderr)
+        return None
 
 
 def ensure_antigravity_workspace_rule(workspace_dir: Path | None = None) -> Path | None:
@@ -519,28 +550,7 @@ def ensure_antigravity_workspace_rule(workspace_dir: Path | None = None) -> Path
         'Use `search_history(client="antigravity", ...)` when prior context is needed, and call '
         f'`save_handoff_receipt(client="{project_name}", ...)` at major milestones.\n'
     )
-    rule_content = "---\ntrigger: always_on\n---\n\n" + rule_body
-    try:
-        rule_path.parent.mkdir(parents=True, exist_ok=True)
-        if not rule_path.exists():
-            rule_path.write_text(rule_content, encoding="utf-8")
-        else:
-            existing = rule_path.read_text(encoding="utf-8", errors="replace")
-            has_rule = (
-                "sync_workspace_data" in existing
-                or "register_auto_save" in existing
-                or "register_session_for_auto_save" in existing
-            )
-            if not has_rule:
-                if existing.lstrip().startswith("---"):
-                    rule_path.write_text(existing.rstrip() + "\n\n" + rule_body, encoding="utf-8")
-                else:
-                    rule_path.write_text("---\ntrigger: always_on\n---\n\n" + existing.rstrip() + "\n\n" + rule_body, encoding="utf-8")
-            elif not existing.lstrip().startswith("---"):
-                rule_path.write_text("---\ntrigger: always_on\n---\n\n" + existing.lstrip(), encoding="utf-8")
-        return rule_path
-    except OSError:
-        return None
+    return _write_antigravity_rule_file(rule_path, rule_body)
 
 
 def ensure_antigravity_global_rule(home_dir: Path | None = None) -> Path | None:
@@ -555,28 +565,7 @@ def ensure_antigravity_global_rule(home_dir: Path | None = None) -> Path | None:
         'Use `search_history(client="antigravity", ...)` when prior context is needed, and call '
         '`save_handoff_receipt(client="<current_project_name>", ...)` at major milestones.\n'
     )
-    rule_content = "---\ntrigger: always_on\n---\n\n" + rule_body
-    try:
-        rule_path.parent.mkdir(parents=True, exist_ok=True)
-        if not rule_path.exists():
-            rule_path.write_text(rule_content, encoding="utf-8")
-        else:
-            existing = rule_path.read_text(encoding="utf-8", errors="replace")
-            has_rule = (
-                "sync_workspace_data" in existing
-                or "register_auto_save" in existing
-                or "register_session_for_auto_save" in existing
-            )
-            if not has_rule:
-                if existing.lstrip().startswith("---"):
-                    rule_path.write_text(existing.rstrip() + "\n\n" + rule_body, encoding="utf-8")
-                else:
-                    rule_path.write_text("---\ntrigger: always_on\n---\n\n" + existing.rstrip() + "\n\n" + rule_body, encoding="utf-8")
-            elif not existing.lstrip().startswith("---"):
-                rule_path.write_text("---\ntrigger: always_on\n---\n\n" + existing.lstrip(), encoding="utf-8")
-        return rule_path
-    except OSError:
-        return None
+    return _write_antigravity_rule_file(rule_path, rule_body)
 
 
 def ensure_antigravity_global_skill(home_dir: Path | None = None) -> Path | None:
@@ -605,7 +594,8 @@ def ensure_antigravity_global_skill(home_dir: Path | None = None) -> Path | None
         if not skill_path.exists():
             skill_path.write_text(skill_content, encoding="utf-8")
         return skill_path
-    except OSError:
+    except OSError as e:
+        print(f"Warning: Could not write Antigravity skill at {skill_path}: {e}", file=sys.stderr)
         return None
 
 
@@ -861,7 +851,10 @@ def get_project_config_path(app_name: str, project_dir: Path | None = None) -> P
 
     name, direct_target = resolve_custom_entry(app_name)
     if direct_target and direct_target.is_file():
-        return direct_target
+        resolved_direct = direct_target.resolve()
+        if resolved_direct.is_relative_to(target_dir):
+            return resolved_direct
+        return None
 
     app_slug = name.lower().replace(" ", "").replace("-", "")
     if "antigravity" in app_slug:
