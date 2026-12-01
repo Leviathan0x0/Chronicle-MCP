@@ -440,12 +440,14 @@ class ChatConnectorTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = self.tmp
         
+        cli_script = os.path.join(os.path.dirname(__file__), "cli.py")
         process = subprocess.Popen(
-            [sys.executable, "cli.py", "setup"],
+            [sys.executable, cli_script, "setup"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            cwd=self.tmp,
             env=env
         )
         stdout, stderr = process.communicate(input=inputs, timeout=5)
@@ -471,12 +473,14 @@ class ChatConnectorTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = self.tmp
         
+        cli_script = os.path.join(os.path.dirname(__file__), "cli.py")
         process = subprocess.Popen(
-            [sys.executable, "cli.py", "setup"],
+            [sys.executable, cli_script, "setup"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            cwd=self.tmp,
             env=env
         )
         stdout, stderr = process.communicate(input=inputs, timeout=5)
@@ -499,12 +503,14 @@ class ChatConnectorTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = self.tmp
         
+        cli_script = os.path.join(os.path.dirname(__file__), "cli.py")
         process = subprocess.Popen(
-            [sys.executable, "cli.py", "setup"],
+            [sys.executable, cli_script, "setup"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            cwd=self.tmp,
             env=env
         )
         stdout, stderr = process.communicate(input=inputs, timeout=5)
@@ -512,11 +518,15 @@ class ChatConnectorTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0)
         self.assertIn("Antigravity", stdout)
         self.assertIn("Antigravity IDE", stdout)
-        self.assertIn("Antigravity 2.0", stdout)
+        self.assertIn("Antigravity App", stdout)
         
         # Ensure Antigravity CLI is not in the installed apps in the Live Dashboard
         live_section = stdout.split("Chronicle Environment Live")[1]
         self.assertNotIn("Antigravity CLI", live_section)
+        # Ensure canonical ~/.gemini/config/mcp_config.json was written without redundant ~/.antigravity* files
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, ".gemini", "config", "mcp_config.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, ".antigravity")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, ".antigravity-ide")))
 
     def test_cli_setup_wizard_interactive_mocked(self):
         from unittest.mock import patch
@@ -1149,6 +1159,53 @@ class ChatConnectorTests(unittest.TestCase):
             }) + "\n")
         direct_res = self.cc.sync_agent_transcripts("antigravity", source_dir=session_c + os.sep, limit=10)
         self.assertEqual(direct_res["total_scanned"], 1)
+
+        # Verify target_client routes transcripts into a project namespace and mtime updates refresh them
+        proj_sync = self.cc.sync_workspace_data(
+            source_type="agent_transcripts",
+            client="antigravity",
+            source_dir=brain_dir,
+            target_client="MyProject",
+            limit=10,
+        )
+        self.assertEqual(proj_sync["total_scanned"], 3)
+        proj_chats_dir = self.cc.resolve_chats_dir("MyProject")
+        dest_a = os.path.join(proj_chats_dir, "antigravity_afa69d0b-7701-4956-b4df-fe4615a4ed54.json")
+        self.assertTrue(os.path.isfile(dest_a))
+
+        # Re-sync without changes -> skipped_exists
+        resync_idle = self.cc.sync_workspace_data(
+            source_type="agent_transcripts",
+            client="antigravity",
+            source_dir=brain_dir,
+            target_client="MyProject",
+            limit=10,
+        )
+        self.assertTrue(all(item["status"] == "skipped_exists" for item in resync_idle["imported"]))
+
+        # Append a new message to t_a and ensure source mtime > dest mtime triggers 'updated'
+        past = os.path.getmtime(dest_a) - 60
+        os.utime(dest_a, (past, past))
+        with open(t_a, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "step_index": 5,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "<USER_REQUEST>\nfollow-up message\n</USER_REQUEST>",
+            }) + "\n")
+        resync_updated = self.cc.sync_workspace_data(
+            source_type="agent_transcripts",
+            client="antigravity",
+            source_dir=brain_dir,
+            target_client="MyProject",
+            limit=10,
+        )
+        statuses = {item["file"]: item["status"] for item in resync_updated["imported"]}
+        self.assertEqual(statuses.get("afa69d0b-7701-4956-b4df-fe4615a4ed54/transcript.jsonl"), "updated")
+        with open(dest_a, "r", encoding="utf-8") as f:
+            updated_payload = json.load(f)
+        self.assertEqual(len(updated_payload["messages"]), 3)
+        self.assertEqual(direct_res["total_scanned"], 1)
         self.assertEqual(
             direct_res["imported"][0]["dest"],
             "antigravity_d11cc27d-e526-4c52-c8d4-5fc9912c69a4.json",
@@ -1189,6 +1246,220 @@ class ChatConnectorTests(unittest.TestCase):
         reset_summary = self.cc.build_knowledge_index(rebuild=False, summary_only=True)
         self.assertIn("roblox", reset_summary)
         self.assertNotIn("database", reset_summary)
+
+    def test_antigravity_config_detection_and_no_redundant_files(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        import cli
+
+        fake_home = Path(self.tmp) / "ag_home"
+        fake_home.mkdir(parents=True, exist_ok=True)
+
+        # 1. Fresh install defaults to ~/.gemini/config/mcp_config.json
+        self.assertEqual(
+            cli.resolve_antigravity_config_path(fake_home),
+            fake_home / ".gemini" / "config" / "mcp_config.json",
+        )
+
+        # 2. Legacy-only install (~/.gemini/antigravity) falls back to ~/.gemini/antigravity/mcp_config.json
+        (fake_home / ".gemini" / "antigravity").mkdir(parents=True, exist_ok=True)
+        self.assertEqual(
+            cli.resolve_antigravity_config_path(fake_home),
+            fake_home / ".gemini" / "antigravity" / "mcp_config.json",
+        )
+
+        # 3. Modern install (~/.gemini/config) takes precedence over legacy
+        (fake_home / ".gemini" / "config").mkdir(parents=True, exist_ok=True)
+        self.assertEqual(
+            cli.resolve_antigravity_config_path(fake_home),
+            fake_home / ".gemini" / "config" / "mcp_config.json",
+        )
+
+        # 4. get_config_paths for all variants never includes ~/.antigravity* or Application Support
+        with patch("pathlib.Path.home", return_value=fake_home):
+            for target in ("antigravity", "antigravity-app", "antigravity-ide", "antigravity-cli", "antigravity-2.0"):
+                paths = cli.get_config_paths(target)
+                self.assertEqual(paths[0], fake_home / ".gemini" / "config" / "mcp_config.json")
+                for p in paths:
+                    self.assertNotIn(".antigravity", str(p))
+                    self.assertNotIn("Application Support", str(p))
+
+            # 5. Deduplication across multiple Antigravity surfaces writes only once
+            seen = set()
+            cli.update_json_config("antigravity", seen_targets=seen)
+            cli.update_json_config("antigravity-app", seen_targets=seen)
+            cli.update_json_config("antigravity-ide", seen_targets=seen)
+            self.assertEqual(len(seen), 1)
+            self.assertTrue((fake_home / ".gemini" / "config" / "mcp_config.json").is_file())
+            self.assertFalse((fake_home / ".gemini" / "antigravity" / "mcp_config.json").exists())
+
+    def test_antigravity_workspace_rules_creation(self):
+        from pathlib import Path
+        import cli
+
+        workspace = Path(self.tmp) / "ag_workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+
+        rule_path = cli.ensure_antigravity_workspace_rule(workspace)
+        self.assertIsNotNone(rule_path)
+        self.assertEqual(rule_path, workspace.resolve() / ".agents" / "rules" / "chronicle.md")
+        content = rule_path.read_text(encoding="utf-8")
+        self.assertTrue(content.startswith("---\ntrigger: always_on\n---\n"))
+        self.assertIn("sync_workspace_data", content)
+        self.assertIn('get_handoff_status(client="ag_workspace")', content)
+        self.assertIn('search_history(client="antigravity"', content)
+
+        # Calling again should not duplicate the rule
+        cli.ensure_antigravity_workspace_rule(workspace)
+        content_after = rule_path.read_text(encoding="utf-8")
+        self.assertEqual(content_after.count("sync_workspace_data"), 1)
+
+        # Verify _ensure_editor_rules_configured also includes AGENTS.md and .agents/rules/chronicle.md
+        with open(os.path.join(os.path.dirname(__file__), "chat_core.py"), "r", encoding="utf-8") as f:
+            core_src = f.read()
+        self.assertIn('"AGENTS.md"', core_src)
+        self.assertIn('".agents/rules/chronicle.md"', core_src)
+
+    def test_project_scope_installation_no_global_touch(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        fake_home = Path(self.tmp) / "scope_home"
+        project_dir = Path(self.tmp) / "scope_project"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        project_dir.mkdir(parents=True, exist_ok=True)
+
+        # Inputs: skip split, default storage, select Antigravity (8), sub-option App (2), scope = project (2)
+        inputs = "\n\n8\n2\n2\n"
+        env = dict(os.environ)
+        env["HOME"] = str(fake_home)
+
+        cli_script = os.path.join(os.path.dirname(__file__), "cli.py")
+        process = subprocess.Popen(
+            [sys.executable, cli_script, "setup"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=str(project_dir),
+            env=env,
+        )
+        stdout, stderr = process.communicate(input=inputs, timeout=5)
+
+        self.assertEqual(process.returncode, 0, msg=stderr)
+        self.assertIn("Active project", stdout)
+        # Project-scoped MCP config & rule created inside project_dir
+        self.assertTrue((project_dir / ".agents" / "mcp_config.json").is_file())
+        self.assertTrue((project_dir / ".agents" / "rules" / "chronicle.md").is_file())
+        # Global Antigravity config must NOT be created
+        self.assertFalse((fake_home / ".gemini" / "config" / "mcp_config.json").exists())
+        self.assertFalse((fake_home / ".gemini" / "config" / "rules" / "chronicle.md").exists())
+        self.assertFalse((fake_home / ".gemini" / "config" / "skills" / "chronicle" / "SKILL.md").exists())
+
+    def test_global_scope_installation_creates_antigravity_rule_and_skill(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        fake_home = Path(self.tmp) / "global_home"
+        project_dir = Path(self.tmp) / "global_project"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        project_dir.mkdir(parents=True, exist_ok=True)
+
+        # Inputs: skip split, default storage, select Antigravity (8), sub-option App (2), scope = global (1)
+        inputs = "\n\n8\n2\n1\n"
+        env = dict(os.environ)
+        env["HOME"] = str(fake_home)
+
+        cli_script = os.path.join(os.path.dirname(__file__), "cli.py")
+        process = subprocess.Popen(
+            [sys.executable, cli_script, "setup"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=str(project_dir),
+            env=env,
+        )
+        stdout, stderr = process.communicate(input=inputs, timeout=5)
+
+        self.assertEqual(process.returncode, 0, msg=stderr)
+        self.assertIn("Global", stdout)
+        global_rule = fake_home / ".gemini" / "config" / "rules" / "chronicle.md"
+        global_skill = fake_home / ".gemini" / "config" / "skills" / "chronicle" / "SKILL.md"
+        self.assertTrue((fake_home / ".gemini" / "config" / "mcp_config.json").is_file())
+        self.assertTrue(global_rule.is_file())
+        self.assertTrue(global_skill.is_file())
+        self.assertIn("<current_project_name>", global_rule.read_text(encoding="utf-8"))
+        self.assertIn("name: chronicle", global_skill.read_text(encoding="utf-8"))
+        self.assertFalse((project_dir / ".agents" / "rules" / "chronicle.md").exists())
+
+    def test_antigravity_edge_cases_and_target_client_whitespace(self):
+        from pathlib import Path
+        import cli
+        import chat_server
+
+        # 1. Whitespace-only target_client falls back to client and works with raw_content + chat_server
+        raw_res = self.cc.sync_workspace_data(
+            source_type="raw_content",
+            payload=[{"role": "user", "content": "hello"}],
+            title="ws_fallback_test",
+            client="myclient",
+            target_client="   ",
+        )
+        self.assertIn("ws_fallback_test.json", str(raw_res))
+        self.assertTrue(os.path.isfile(os.path.join(self.cc.resolve_chats_dir("myclient"), "ws_fallback_test.json")))
+
+        with unittest.mock.patch.object(chat_server, "cc", self.cc):
+            srv_res = chat_server.sync_workspace_data(
+                source_type="raw_content",
+                payload=[{"role": "user", "content": "via mcp"}],
+                title="srv_target_test",
+                client="antigravity",
+                target_client="ProjNS",
+            )
+            self.assertIn("srv_target_test.json", str(srv_res))
+            self.assertTrue(os.path.isfile(os.path.join(self.cc.resolve_chats_dir("ProjNS"), "srv_target_test.json")))
+
+        # 2. ensure_antigravity_workspace_rule refuses HOME and root
+        self.assertIsNone(cli.ensure_antigravity_workspace_rule(Path.home()))
+
+        # 3. ensure_antigravity_global_rule upgrades existing rule without frontmatter and preserves custom text
+        fake_home = Path(self.tmp) / "edge_home"
+        rule_file = fake_home / ".gemini" / "config" / "rules" / "chronicle.md"
+        rule_file.parent.mkdir(parents=True, exist_ok=True)
+        rule_file.write_text("# Custom Rule\n", encoding="utf-8")
+        cli.ensure_antigravity_global_rule(fake_home)
+        upgraded = rule_file.read_text(encoding="utf-8")
+        self.assertTrue(upgraded.startswith("---\ntrigger: always_on\n---\n"))
+        self.assertIn("# Custom Rule", upgraded)
+        self.assertIn("sync_workspace_data", upgraded)
+
+        # Idempotent on second call
+        cli.ensure_antigravity_global_rule(fake_home)
+        self.assertEqual(rule_file.read_text(encoding="utf-8").count("sync_workspace_data"), 1)
+
+        # 4. ensure_antigravity_global_skill preserves existing customized SKILL.md
+        skill_file = fake_home / ".gemini" / "config" / "skills" / "chronicle" / "SKILL.md"
+        skill_file.parent.mkdir(parents=True, exist_ok=True)
+        skill_file.write_text("---\nname: chronicle\n---\n# Custom Skill\n", encoding="utf-8")
+        cli.ensure_antigravity_global_skill(fake_home)
+        self.assertIn("# Custom Skill", skill_file.read_text(encoding="utf-8"))
+
+        # 5. resolve_antigravity_config_path keeps legacy mcp_config.json even when ~/.gemini/config/rules/ exists
+        legacy_cfg = fake_home / ".gemini" / "antigravity" / "mcp_config.json"
+        legacy_cfg.parent.mkdir(parents=True, exist_ok=True)
+        legacy_cfg.write_text("{}", encoding="utf-8")
+        self.assertEqual(cli.resolve_antigravity_config_path(fake_home), legacy_cfg)
+
+        # 6. get_project_config_path resolves project targets and refuses HOME
+        proj = Path(self.tmp) / "proj_paths"
+        proj.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(cli.get_project_config_path("cursor", proj), proj.resolve() / ".cursor" / "mcp.json")
+        self.assertEqual(cli.get_project_config_path("vscode", proj), proj.resolve() / ".vscode" / "mcp.json")
+        self.assertEqual(cli.get_project_config_path("claude", proj), proj.resolve() / ".mcp.json")
+        self.assertIsNone(cli.get_project_config_path("cursor", Path.home()))
 
 
 if __name__ == "__main__":
