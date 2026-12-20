@@ -269,7 +269,9 @@ def get_chat_logs(
         "folder (other paths are refused); 'agent_transcripts': scans the transcripts folder for 'client' "
         "('cursor', 'continue', 'cline', 'copilot', 'antigravity', or source_dir) and imports up to 'limit' newest files, "
         "skipping unchanged files and refreshing previously imported files whose source mtime is newer; "
-        "'cursor_agent_transcripts' is a deprecated alias for Cursor. Pass 'target_client' to store imports in a separate archive namespace.\n"
+        "'cursor_agent_transcripts' is a deprecated alias for Cursor. Pass 'target_client' to store imports in a separate archive namespace. "
+        "For client='antigravity', set group_by_project=true to route each transcript into its canonical project namespace (matching handoff receipts); "
+        "combine with target_client to import only that project's transcripts.\n"
         "Writes new JSON files into the archive and updates the search index; never deletes. Imports with "
         "an existing title overwrite that chat. Returns a confirmation string for single imports, or "
         "{imported: [{file, status, dest}], errors, total_scanned} for folder syncs."
@@ -311,6 +313,16 @@ def sync_workspace_data(
             )
         ),
     ] = None,
+    group_by_project: Annotated[
+        bool,
+        Field(
+            description=(
+                "For 'agent_transcripts' with client='antigravity': route each conversation into its "
+                "canonical Antigravity project namespace (from conversation_summaries.db + config/projects/*.json), "
+                "matching handoff receipt namespaces. When combined with target_client, filters to that project only."
+            )
+        ),
+    ] = False,
 ) -> dict | str:
     return _checked(cc.sync_workspace_data(
         source_type=source_type,
@@ -320,6 +332,7 @@ def sync_workspace_data(
         limit=limit,
         client=client,
         target_client=target_client,
+        group_by_project=group_by_project,
     ))
 
 
