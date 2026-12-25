@@ -1461,6 +1461,97 @@ class ChatConnectorTests(unittest.TestCase):
         self.assertEqual(cli.get_project_config_path("claude", proj), proj.resolve() / ".mcp.json")
         self.assertIsNone(cli.get_project_config_path("cursor", Path.home()))
 
+    def test_antigravity_group_by_project_and_filter(self):
+        import sqlite3
+        import time
+
+        fake_home = Path(self.tmp) / "ag_group_home"
+        brain_dir = fake_home / ".gemini" / "antigravity" / "brain"
+        projects_dir = fake_home / ".gemini" / "config" / "projects"
+        projects_dir.mkdir(parents=True, exist_ok=True)
+        brain_dir.mkdir(parents=True, exist_ok=True)
+
+        # Canonical project config
+        (projects_dir / "pid-alpha.json").write_text(
+            json.dumps({"id": "pid-alpha", "name": "AlphaProj"}),
+            encoding="utf-8",
+        )
+
+        # Read-only DB mock
+        db_path = fake_home / ".gemini" / "antigravity" / "conversation_summaries.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            "CREATE TABLE conversation_summaries ("
+            "conversation_id TEXT PRIMARY KEY, "
+            "project_id TEXT NOT NULL DEFAULT '', "
+            "workspace_uris TEXT NOT NULL DEFAULT ''"
+            ")"
+        )
+        conn.executemany(
+            "INSERT INTO conversation_summaries (conversation_id, project_id, workspace_uris) VALUES (?, ?, ?)",
+            [
+                ("conv-alpha-main", "pid-alpha", '["file:///work/AlphaProj"]'),
+                ("conv-alpha-fork", "pid-alpha", '["file:///Users/u/.gemini/antigravity/worktrees/AlphaProj/AlphaProj-fork-1"]'),
+                ("conv-beta-uri", "", '["file:///work/BetaProj"]'),
+                ("conv-beta-wt", "", '["file:///Users/u/.gemini/antigravity/worktrees/BetaProj/BetaProj-fork-2"]'),
+                ("conv-unmapped", "", "[]"),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        # Create transcripts (make beta newer than alpha to test filter-before-limit)
+        now = time.time()
+        specs = [
+            ("conv-alpha-main", now - 30, "alpha main"),
+            ("conv-alpha-fork", now - 20, "alpha fork"),
+            ("conv-beta-uri", now - 5, "beta uri"),
+            ("conv-beta-wt", now - 2, "beta wt"),
+            ("conv-unmapped", now - 1, "unmapped"),
+        ]
+        for conv_id, mtime, text in specs:
+            log_file = brain_dir / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            log_file.write_text(
+                json.dumps({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": f"<USER_REQUEST>{text}</USER_REQUEST>"}) + "\n",
+                encoding="utf-8",
+            )
+            os.utime(log_file, (mtime, mtime))
+
+        with unittest.mock.patch("chat_core.os.path.expanduser", return_value=str(fake_home)):
+            # 1. Group all transcripts by canonical project
+            res_all = self.cc.sync_workspace_data(
+                source_type="agent_transcripts",
+                client="antigravity",
+                limit=10,
+                group_by_project=True,
+            )
+            self.assertEqual(res_all["errors"], [])
+            by_file = {item["file"]: item["project"] for item in res_all["imported"]}
+            self.assertEqual(by_file["conv-alpha-main/transcript.jsonl"], "AlphaProj")
+            self.assertEqual(by_file["conv-alpha-fork/transcript.jsonl"], "AlphaProj")
+            self.assertEqual(by_file["conv-beta-uri/transcript.jsonl"], "BetaProj")
+            self.assertEqual(by_file["conv-beta-wt/transcript.jsonl"], "BetaProj")
+            self.assertEqual(by_file["conv-unmapped/transcript.jsonl"], "antigravity")
+            self.assertTrue(os.path.isfile(os.path.join(self.cc.resolve_chats_dir("AlphaProj"), "antigravity_conv-alpha-main.json")))
+            self.assertTrue(os.path.isfile(os.path.join(self.cc.resolve_chats_dir("AlphaProj"), "antigravity_conv-alpha-fork.json")))
+            self.assertTrue(os.path.isfile(os.path.join(self.cc.resolve_chats_dir("BetaProj"), "antigravity_conv-beta-wt.json")))
+            self.assertTrue(os.path.isfile(os.path.join(self.cc.resolve_chats_dir("antigravity"), "antigravity_conv-unmapped.json")))
+
+        # 2. Filter to AlphaProj BEFORE limit=2 (even though beta/unmapped are newer)
+        with unittest.mock.patch("chat_core.os.path.expanduser", return_value=str(fake_home)):
+            res_filtered = self.cc.sync_workspace_data(
+                source_type="agent_transcripts",
+                client="antigravity",
+                target_client="AlphaProj",
+                limit=2,
+                group_by_project=True,
+            )
+            self.assertEqual(res_filtered["errors"], [])
+            self.assertEqual(res_filtered["total_scanned"], 2)
+            filtered_files = {item["file"] for item in res_filtered["imported"]}
+            self.assertEqual(filtered_files, {"conv-alpha-main/transcript.jsonl", "conv-alpha-fork/transcript.jsonl"})
+
 
 if __name__ == "__main__":
     unittest.main()

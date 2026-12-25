@@ -10,11 +10,13 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import threading
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 logger = logging.getLogger("chronicle")
 
@@ -77,6 +79,84 @@ def resolve_default_transcripts_dir(client: str) -> str:
     safe_client = re.sub(r"[^a-zA-Z0-9_-]", "_", client)
     return os.path.join(home, f".{safe_client}-transcripts")
 
+
+
+def _extract_project_name_from_workspace_uris(raw_uris: str) -> str:
+    """Derive a project folder name from Antigravity workspace_uris JSON."""
+    try:
+        uris = json.loads(raw_uris) if raw_uris else []
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(uris, list) or not uris:
+        return ""
+    first = uris[0]
+    if not isinstance(first, str) or not first:
+        return ""
+    parsed = urlparse(first)
+    path = unquote(parsed.path if parsed.scheme == "file" else first).rstrip("/")
+    if not path:
+        return ""
+    # Map worktree paths (.../.gemini/antigravity/worktrees/<project>/<fork>) back to <project>.
+    marker = "/.gemini/antigravity/worktrees/"
+    if marker in path:
+        rel = path.split(marker, 1)[1]
+        project_seg = rel.split("/", 1)[0].strip()
+        if project_seg:
+            return project_seg
+    return os.path.basename(path)
+
+
+def _resolve_antigravity_project_map(home: str | None = None) -> dict[str, str]:
+    """Read-only lookup mapping Antigravity conversation_id -> canonical project name."""
+    base_home = home or os.path.expanduser("~")
+    projects_by_id: dict[str, str] = {}
+    projects_dir = os.path.join(base_home, ".gemini", "config", "projects")
+    if os.path.isdir(projects_dir):
+        try:
+            for fname in os.listdir(projects_dir):
+                if not fname.endswith(".json"):
+                    continue
+                fpath = os.path.join(projects_dir, fname)
+                try:
+                    with open(fpath, "r", encoding="utf-8") as fh:
+                        data = json.load(fh)
+                    if isinstance(data, dict):
+                        pid = str(data.get("id") or "").strip()
+                        pname = str(data.get("name") or "").strip()
+                        if pid and pname:
+                            projects_by_id[pid] = pname
+                except (OSError, ValueError) as exc:
+                    logger.warning("Skipping unreadable Antigravity project file %s: %s", fpath, exc)
+        except OSError as exc:
+            logger.warning("Failed to list Antigravity projects directory %s: %s", projects_dir, exc)
+
+    db_path = os.path.join(base_home, ".gemini", "antigravity", "conversation_summaries.db")
+    if not os.path.isfile(db_path):
+        return {}
+
+    conv_to_project: dict[str, str] = {}
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        cur = conn.execute(
+            "SELECT conversation_id, project_id, workspace_uris FROM conversation_summaries"
+        )
+        for conv_id, project_id, workspace_uris in cur.fetchall():
+            cid = str(conv_id or "").strip()
+            if not cid:
+                continue
+            pid = str(project_id or "").strip()
+            pname = projects_by_id.get(pid, "") if pid else ""
+            if not pname:
+                pname = _extract_project_name_from_workspace_uris(str(workspace_uris or ""))
+            if pname:
+                conv_to_project[cid] = pname
+    except sqlite3.Error as exc:
+        logger.warning("Failed to read Antigravity conversation_summaries.db: %s", exc)
+    finally:
+        if conn is not None:
+            conn.close()
+    return conv_to_project
 
 
 def _extract_antigravity_user_content(raw: str) -> str:
@@ -2085,6 +2165,7 @@ class ChatConnector:
         source_dir: str | None = None,
         limit: int = 50,
         target_client: str | None = None,
+        group_by_project: bool = False,
     ) -> dict:
         config = self.load_config()
         if source_dir:
@@ -2126,7 +2207,10 @@ class ChatConnector:
             }
         imported = []
         errors = []
-        scan_items: list[tuple[str, str, str]] = []
+        scan_items: list[tuple[str, str, str, str]] = []
+        use_project_grouping = bool(group_by_project and client == "antigravity")
+        project_map = _resolve_antigravity_project_map() if use_project_grouping else {}
+        target_filter = (target_client or "").strip()
         try:
             if client == "antigravity":
                 for entry_name in os.listdir(src_dir):
@@ -2135,13 +2219,14 @@ class ChatConnector:
                     )
                     if os.path.isfile(nested_transcript):
                         scan_items.append(
-                            (nested_transcript, f"{entry_name}/transcript.jsonl", f"antigravity_{entry_name[:40]}")
+                            (nested_transcript, f"{entry_name}/transcript.jsonl", f"antigravity_{entry_name[:40]}", entry_name)
                         )
             if not scan_items:
                 for f in os.listdir(src_dir):
                     if not f.endswith((".json", ".jsonl", ".md")):
                         continue
                     src_path = os.path.join(src_dir, f)
+                    session_id = ""
                     if client == "antigravity" and f == "transcript.jsonl":
                         norm_src_dir = os.path.normpath(src_dir)
                         parent_logs = os.path.basename(norm_src_dir)
@@ -2153,18 +2238,35 @@ class ChatConnector:
                             title = f"{client}_{os.path.splitext(f)[0][:40]}"
                     else:
                         title = f"{client}_{os.path.splitext(f)[0][:40]}"
-                    scan_items.append((src_path, f, title))
+                    scan_items.append((src_path, f, title, session_id))
+            if use_project_grouping and target_filter:
+                scan_items = [
+                    item for item in scan_items if project_map.get(item[3], "") == target_filter
+                ]
             scan_items.sort(key=lambda item: os.path.getmtime(item[0]), reverse=True)
             scan_items = scan_items[:limit]
         except Exception as e:
             return {"error": f"Failed to list transcripts: {e}", "imported": []}
-        dest_client = (target_client or "").strip() or client
-        chats_dir = self.resolve_chats_dir(dest_client)
-        abs_chats_dir = os.path.abspath(chats_dir)
-        for src_path, file, title in scan_items:
+        default_dest_client = target_filter or client
+        chats_dir_cache: dict[str, tuple[str, str]] = {}
+
+        def _get_chats_dir(namespace: str) -> tuple[str, str]:
+            cached = chats_dir_cache.get(namespace)
+            if cached is None:
+                cdir = self.resolve_chats_dir(namespace)
+                cached = (cdir, os.path.abspath(cdir))
+                chats_dir_cache[namespace] = cached
+            return cached
+
+        for src_path, file, title, session_id in scan_items:
             if not os.path.isfile(src_path) or os.path.getsize(src_path) > MAX_FILE_SIZE:
                 continue
             try:
+                if use_project_grouping:
+                    dest_client = target_filter or project_map.get(session_id, "") or client
+                else:
+                    dest_client = default_dest_client
+                chats_dir, abs_chats_dir = _get_chats_dir(dest_client)
                 dest_name = sanitize_filename(title)
                 dest = os.path.join(chats_dir, f"{dest_name}.json")
                 abs_dest = os.path.abspath(dest)
@@ -2175,7 +2277,10 @@ class ChatConnector:
                     continue
                 if os.path.exists(abs_dest):
                     if os.path.getmtime(src_path) <= os.path.getmtime(abs_dest):
-                        imported.append({"file": file, "status": "skipped_exists"})
+                        entry: dict[str, str] = {"file": file, "status": "skipped_exists"}
+                        if use_project_grouping:
+                            entry["project"] = dest_client
+                        imported.append(entry)
                         continue
                     status = "updated"
                 else:
@@ -2189,13 +2294,18 @@ class ChatConnector:
                     "source": f"{client}_agent_transcript",
                     "synced_at": self._now_iso(),
                 }
+                if use_project_grouping:
+                    payload["project"] = dest_client
                 self._write_json(abs_dest, payload)
                 self._update_file_index(f"{dest_name}.json", dest_client)
-                imported.append({
+                entry = {
                     "file": file,
                     "status": status,
                     "dest": f"{dest_name}.json",
-                })
+                }
+                if use_project_grouping:
+                    entry["project"] = dest_client
+                imported.append(entry)
             except Exception as e:
                 errors.append({"file": file, "error": str(e)})
         return {"imported": imported, "errors": errors, "total_scanned": len(scan_items)}
@@ -2619,6 +2729,7 @@ class ChatConnector:
         limit: int = 50,
         client: str = "default",
         target_client: str | None = None,
+        group_by_project: bool = False,
     ) -> dict | str:
         """Unified data injection and sync pipeline."""
         dest_client = (target_client or "").strip() or client
@@ -2638,6 +2749,7 @@ class ChatConnector:
                 source_dir=src_dir,
                 limit=limit,
                 target_client=target_client,
+                group_by_project=group_by_project,
             )
 
     def compile_project_insights(
